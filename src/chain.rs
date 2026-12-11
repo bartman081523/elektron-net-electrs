@@ -133,6 +133,41 @@ fn elektron_testnet_genesis_header() -> BlockHeader {
     header
 }
 
+/// Elektron Net *testnet4* genesis header. Elektrond's `-testnet4` chain is
+/// not Bitcoin's testnet4: it keeps Bitcoin testnet4's pow limits
+/// (bits 0x1d7fffff, same address prefixes / `tb` HRP) but has its own
+/// genesis timestamp, nonce and coinbase merkle root, hence its own
+/// genesis hash. Read off a running node with
+/// `getblockheader <getblockhash 0>`; the assert below pins it.
+///
+/// Note this is a *third* Elektron chain, distinct from the `-testnet` one
+/// above that `Network::Signet` stands in for: testnet3's genesis has the
+/// same merkle root as mainnet and regtest, testnet4's does not.
+///
+/// Without this, `Chain::new` falls through to rust-bitcoin's stock
+/// testnet4 genesis and the first sync dies with
+/// "missing prev_blockhash: 000000165a03..." - exactly the failure mode
+/// described for mainnet in `elektron_genesis_header()`.
+fn elektron_testnet4_genesis_header() -> BlockHeader {
+    use bitcoin::hashes::Hash;
+    let header = BlockHeader {
+        version: bitcoin::blockdata::block::Version::from_consensus(1),
+        prev_blockhash: BlockHash::all_zeros(),
+        merkle_root: "fa6b057c611cbc9a40df72e36140da01bfa98d1371d5e7b36f789228c5004bf5"
+            .parse()
+            .expect("valid Elektron testnet4 genesis merkle root"),
+        time: 1781164558,
+        bits: bitcoin::CompactTarget::from_consensus(0x1d7fffff),
+        nonce: 1618547,
+    };
+    assert_eq!(
+        header.block_hash().to_string(),
+        "000000165a03e2afd7a326609e05ea55626c9464b52fe0d2828cabe78d9018ec",
+        "Elektron testnet4 genesis header constants are inconsistent with chainparams.cpp"
+    );
+    header
+}
+
 impl Chain {
     // create an empty chain
     pub fn new(network: Network) -> Self {
@@ -146,6 +181,8 @@ impl Chain {
             // Elektron Net testnet (Network::Signet is its internal
             // stand-in -- see elektron_testnet_genesis_header() above).
             Network::Signet => elektron_testnet_genesis_header(),
+            // Elektron Net testnet4 (its own genesis, see above).
+            Network::Testnet4 => elektron_testnet4_genesis_header(),
             // regtest keeps rust-bitcoin's genesis block, so the CI
             // docker integration test still runs against a stock Bitcoin
             // Core regtest.
@@ -286,6 +323,63 @@ mod tests {
             "00000006b054338443f1a5d5534df21eab0d13232028158ae198edbb169f9dad"
                 .parse()
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn test_elektron_testnet3_genesis() {
+        // Network::Signet is the Elektron *testnet3* stand-in: its genesis
+        // shares mainnet's and regtest's merkle root but has its own time and
+        // nonce, so it is a third distinct chain.
+        let tn3 = Chain::new(bitcoin::Network::Signet);
+        assert_eq!(tn3.height(), 0);
+        assert_eq!(
+            tn3.tip(),
+            "00000078233832d6ba39d7693ad96e9e6a8bc869a5f49cfaf4760f2c73c73e4f"
+                .parse()
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn theThreeElektronChainsHaveDistinctGenesisHashes() {
+        // Mainnet, testnet3 (Signet slot) and testnet4 (Testnet4 slot) must not
+        // collapse onto one genesis: a mix-up would silently index the wrong
+        // chain instead of failing at the first header.
+        let mainnet = Chain::new(bitcoin::Network::Bitcoin).tip();
+        let tn3 = Chain::new(bitcoin::Network::Signet).tip();
+        let tn4 = Chain::new(bitcoin::Network::Testnet4).tip();
+        let regtest = Chain::new(bitcoin::Network::Regtest).tip();
+        let all = [mainnet, tn3, tn4, regtest];
+        for (i, a) in all.iter().enumerate() {
+            for b in all.iter().skip(i + 1) {
+                assert_ne!(a, b, "two Elektron chains share a genesis hash");
+            }
+        }
+        // testnet3 reuses mainnet's merkle root, testnet4 does not - that is
+        // exactly why testnet4 needs its own function.
+        assert_eq!(tn3.to_string(), "00000078233832d6ba39d7693ad96e9e6a8bc869a5f49cfaf4760f2c73c73e4f");
+        assert_ne!(tn3, tn4);
+    }
+
+    #[test]
+    fn test_elektron_testnet4_genesis() {
+        // Elektron's -testnet4 chain has its own genesis (different time,
+        // nonce and coinbase merkle root than Bitcoin's testnet4), measured
+        // from a running elektrond. Without this mapping the first sync dies
+        // with "missing prev_blockhash: 000000165a03...".
+        let tn4 = Chain::new(bitcoin::Network::Testnet4);
+        assert_eq!(tn4.height(), 0);
+        assert_eq!(
+            tn4.tip(),
+            "000000165a03e2afd7a326609e05ea55626c9464b52fe0d2828cabe78d9018ec"
+                .parse()
+                .unwrap()
+        );
+        // And it must differ from stock Bitcoin testnet4's genesis.
+        assert_ne!(
+            tn4.tip(),
+            bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Testnet4).block_hash()
         );
     }
 
