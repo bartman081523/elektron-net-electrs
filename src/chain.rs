@@ -358,7 +358,10 @@ mod tests {
         }
         // testnet3 reuses mainnet's merkle root, testnet4 does not - that is
         // exactly why testnet4 needs its own function.
-        assert_eq!(tn3.to_string(), "00000078233832d6ba39d7693ad96e9e6a8bc869a5f49cfaf4760f2c73c73e4f");
+        assert_eq!(
+            tn3.to_string(),
+            "00000078233832d6ba39d7693ad96e9e6a8bc869a5f49cfaf4760f2c73c73e4f"
+        );
         assert_ne!(tn3, tn4);
     }
 
