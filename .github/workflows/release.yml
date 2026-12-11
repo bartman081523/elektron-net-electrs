@@ -1,0 +1,224 @@
+# Release build for the Elektron Net electrs indexer.
+#
+# Runs on a `v*` tag and on request. Builds the binary natively on each target
+# instead of cross-compiling: RocksDB compiles a large amount of C++, and a
+# cross toolchain for four targets is more moving parts than four native jobs.
+#
+# `.cargo/config.toml` sets `CXXFLAGS=-include cstdint`, which RocksDB 7.8.3 needs
+# on GCC 15+. Native builds pick that up automatically; a cross build would need
+# the flag passed to the foreign compiler too, which is another reason to avoid it.
+#
+# The test jobs of `rust.yml` stay the gate. This workflow only adds a matrix that
+# additionally builds a release binary and attaches it, and it repeats the unit
+# tests so a tag can never ship an untested binary.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the leading v, for example 0.10.10-e1"
+        required: true
+      dry_run:
+        description: "Build and test, but do not create a release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${INPUT_VERSION#v}"
+          fi
+          [[ -n $version ]] || { echo "::error::no version given"; exit 1; }
+          # the crate version is the base, a suffix marks a pre-release
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          case "$version" in
+            "$crate"*) ;;
+            *) echo "::error::version $version does not start with the crate version $crate"; exit 1 ;;
+          esac
+          if [[ $version == *-* ]]; then prerelease=true; else prerelease=false; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    name: "build: ${{ matrix.name }}"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux ships two flavours: the default build with the metrics feature
+          # and a --no-default-features build for hosts without prometheus.
+          - name: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            asset: elektron-net-electrs-linux-x86_64
+            args: --locked
+          - name: linux-x86_64-nometrics
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            asset: elektron-net-electrs-linux-x86_64-nometrics
+            args: --locked --no-default-features
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset: elektron-net-electrs-linux-aarch64
+            args: --locked
+          - name: macos-aarch64
+            os: macos-14
+            target: aarch64-apple-darwin
+            asset: elektron-net-electrs-macos-aarch64
+            args: --locked
+          - name: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: elektron-net-electrs-macos-x86_64
+            args: --locked
+          - name: windows-x86_64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            asset: elektron-net-electrs-windows-x86_64
+            args: --locked
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Test
+        run: cargo test ${{ matrix.args }} --all
+
+      - name: Clippy
+        run: cargo clippy ${{ matrix.args }} -- -D warnings
+
+      - name: Build
+        run: cargo build --release ${{ matrix.args }} --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.prepare.outputs.version }}"
+          asset="${{ matrix.asset }}"
+          bin="electrs"
+          [[ "${{ matrix.target }}" == *windows* ]] && bin="electrs.exe"
+          src="target/${{ matrix.target }}/release/$bin"
+          test -f "$src" || { echo "::error::$src missing"; exit 1; }
+          name="$asset-v$version"
+          mkdir -p "dist/$name"
+          cp "$src" "dist/$name/"
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            (cd "dist" && 7z a "$name.zip" "$name") >/dev/null
+          else
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+          ls -l dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}-${{ needs.prepare.outputs.version }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build]
+    if: inputs.dry_run != true
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: elektron-net-electrs-*-${{ needs.prepare.outputs.version }}
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -l
+          sha256sum ./* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Release notes
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Elektron Net electrs v$VERSION"
+            echo
+            echo "Electrum indexer for Elektron Net, built from \`$SHA\`."
+            echo
+            echo "| File | Platform |"
+            echo "|---|---|"
+            echo "| \`elektron-net-electrs-linux-x86_64-v$VERSION.tar.gz\` | Linux x86_64 |"
+            echo "| \`elektron-net-electrs-linux-x86_64-nometrics-v$VERSION.tar.gz\` | Linux x86_64, built without the metrics feature |"
+            echo "| \`elektron-net-electrs-linux-aarch64-v$VERSION.tar.gz\` | Linux arm64 |"
+            echo "| \`elektron-net-electrs-macos-aarch64-v$VERSION.tar.gz\` | macOS Apple silicon |"
+            echo "| \`elektron-net-electrs-macos-x86_64-v$VERSION.tar.gz\` | macOS Intel |"
+            echo "| \`elektron-net-electrs-windows-x86_64-v$VERSION.zip\` | Windows x86_64 |"
+            echo "| \`SHA256SUMS.txt\` | checksums of all files |"
+            echo
+            echo "Verify a download with \`sha256sum -c SHA256SUMS.txt\`."
+            echo
+            echo "Run \`electrs --help\` for the options. For Elektron Net Testnet4:"
+            echo
+            echo '```'
+            echo "electrs --network testnet4 --daemon-rpc-addr 127.0.0.1:48332 --daemon-p2p-addr 127.0.0.1:48333 \\"
+            echo "       --electrum-rpc-addr 0.0.0.0:40001 --db-dir /var/lib/electrs"
+            echo '```'
+          } > NOTES.md
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          TARGET: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          flags=()
+          [[ $PRERELEASE == true ]] && flags+=(--prerelease)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --title "Elektron Net electrs v$VERSION" --notes-file NOTES.md "${flags[@]}"
+          else
+            gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS.txt \
+              --target "$TARGET" --title "Elektron Net electrs v$VERSION" --notes-file NOTES.md "${flags[@]}"
+          fi
