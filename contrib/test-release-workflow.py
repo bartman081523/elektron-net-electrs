@@ -89,6 +89,14 @@ def main():
     check("publishes with gh release", "gh release" in release)
     check("uploads checksums", "SHA256SUMS" in release)
 
+    # The dry run exists so the matrix can be proven without publishing. If the
+    # gate ever disappears, a test tag publishes six binaries nobody reviewed —
+    # and a published tag cannot be unpublished silently.
+    check("a dry run does not publish", "inputs.dry_run != true" in release,
+          "the release job must be skipped when dry_run is set")
+    check("the dry run input exists", "dry_run:" in on_block,
+          "without the input the gate has nothing to compare against")
+
     if failures:
         print(f"\n{len(failures)} check(s) failed")
         return 1
