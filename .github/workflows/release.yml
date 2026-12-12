@@ -91,7 +91,10 @@ jobs:
             asset: elektron-net-electrs-linux-aarch64
             args: --locked
           - name: macos-aarch64
-            os: macos-14
+            # macos-14 is retired: the label matched no runner and the job was
+            # cancelled before it started. macos-15 is the arm64 replacement and
+            # matches the aarch64-apple-darwin target without a cross toolchain.
+            os: macos-15
             target: aarch64-apple-darwin
             asset: elektron-net-electrs-macos-aarch64
             args: --locked

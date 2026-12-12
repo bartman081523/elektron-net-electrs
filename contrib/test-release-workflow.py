@@ -67,6 +67,24 @@ def main():
     check("lints before the build", "cargo clippy" in build)
     check("builds in release mode", "cargo build --release" in build)
 
+    # A retired runner label matches no runner: the job is cancelled before its
+    # first step, with no log and no error message that names the cause. That is
+    # how macos-14 failed on 2026-12-12 (run 48969997131). The labels below are
+    # the ones GitHub has retired; the check names the replacement in the detail.
+    retired = {
+        "macos-13": "macos-15-intel",
+        "macos-14": "macos-15 (arm64) or macos-15-intel (x86_64)",
+    }
+    for label, replacement in retired.items():
+        code = "\n".join(
+            line for line in build.splitlines() if not line.lstrip().startswith("#")
+        )
+        check(
+            f"does not pin the retired runner {label}",
+            label not in code,
+            f"a retired label cancels the job before it starts; use {replacement}",
+        )
+
     release = text[text.find("\n  release:"):]
     check("publishes with gh release", "gh release" in release)
     check("uploads checksums", "SHA256SUMS" in release)
