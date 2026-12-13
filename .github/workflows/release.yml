@@ -53,13 +53,22 @@ jobs:
             version="${INPUT_VERSION#v}"
           fi
           [[ -n $version ]] || { echo "::error::no version given"; exit 1; }
-          # the crate version is the base, a suffix marks a pre-release
+          # the crate version is the base, see the pre-release marker below
           crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           case "$version" in
             "$crate"*) ;;
             *) echo "::error::version $version does not start with the crate version $crate"; exit 1 ;;
           esac
-          if [[ $version == *-* ]]; then prerelease=true; else prerelease=false; fi
+          # PRE-RELEASE-MARKER-BEGIN
+          # "-e1" is this fork's release counter and ships what upstream
+          # calls final; only an explicit rc/alpha/beta marker is a
+          # pre-release. Treating every suffix as one left releases/latest
+          # empty, so a client resolving "latest" found no build at all.
+          case "$version" in
+            *-rc*|*-alpha*|*-beta*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          # PRE-RELEASE-MARKER-END
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"

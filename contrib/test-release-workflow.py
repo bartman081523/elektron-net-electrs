@@ -12,6 +12,7 @@ Run with:  python3 -I contrib/test-release-workflow.py
 """
 
 import pathlib
+import subprocess
 import sys
 
 WORKFLOW = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release.yml"
@@ -35,6 +36,52 @@ def block(text, start, end):
     return text[a:b] if b > 0 else text[a:]
 
 
+def check_prerelease_rule(prepare):
+    """Run the workflow's own suffix rule against a table of versions.
+
+    The rule decides whether a release is published as a pre-release, and that
+    decides whether `releases/latest` resolves at all. It once treated every
+    suffix as a pre-release, so the fork's own "-e1" release was invisible to
+    anything asking for the latest build. A grep for the word "prerelease"
+    would not have noticed; running the block does.
+    """
+    marker = block(prepare, "# PRE-RELEASE-MARKER-BEGIN", "# PRE-RELEASE-MARKER-END")
+    if not marker.strip():
+        check("the pre-release rule is marked for extraction", False,
+              "wrap the rule in PRE-RELEASE-MARKER-BEGIN/END so this test can run it")
+        return
+
+    # Strip the surrounding YAML indentation and the comment lines: the markers
+    # exist so the test runs the shipped rule, not a copy of it.
+    script = "\n".join(
+        line[10:] if line.startswith(" " * 10) else line.strip()
+        for line in marker.splitlines()
+        if not line.lstrip().startswith("#")
+    )
+
+    cases = [
+        # (version, expected pre-release, why it is in the table)
+        ("0.10.10-e1", "false", "the fork's own release counter is a final release"),
+        ("0.10.11-e2", "false", "a second fork release is still final"),
+        ("0.10.10", "false", "an unadorned version is final"),
+        ("0.10.10-rc1", "true", "an rc is a pre-release"),
+        ("0.10.10-alpha1", "true", "an alpha is a pre-release"),
+        ("0.10.10-beta2", "true", "a beta is a pre-release"),
+    ]
+    for version, expected, why in cases:
+        proc = subprocess.run(
+            ["bash", "-c", f'set -euo pipefail\nversion={version}\n{script}\nprintf %s "$prerelease"'],
+            capture_output=True, text=True,
+        )
+        got = proc.stdout.strip()
+        check(
+            f"pre-release rule: {version} -> {expected}",
+            proc.returncode == 0 and got == expected,
+            f"got {got!r} (exit {proc.returncode}) - {why}"
+            + (f"; stderr: {proc.stderr.strip()}" if proc.stderr.strip() else ""),
+        )
+
+
 def main():
     if not WORKFLOW.exists():
         print(f"FAIL {WORKFLOW} is missing")
@@ -49,7 +96,9 @@ def main():
     check("derives the tag from the version", "tag=" in prepare)
     check("validates against the crate version", "Cargo.toml" in prepare,
           "a release version has to start with the crate version")
-    check("marks a suffix as pre-release", "prerelease" in prepare)
+    # The suffix rule is executed, not grepped: a check for the word
+    # "prerelease" passes on any wording and pins nothing.
+    check_prerelease_rule(prepare)
 
     build = block(text, "\n  build:", "\n  release:")
     # One native job per target: RocksDB compiles a lot of C++, and a cross
