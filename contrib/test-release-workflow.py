@@ -11,8 +11,8 @@ worth checking is visible in the plain text.
 Run with:  python3 -I contrib/test-release-workflow.py
 """
 
+import fnmatch
 import pathlib
-import subprocess
 import sys
 
 WORKFLOW = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release.yml"
@@ -37,13 +37,21 @@ def block(text, start, end):
 
 
 def check_prerelease_rule(prepare):
-    """Run the workflow's own suffix rule against a table of versions.
+    """Evaluate the workflow's own suffix rule against a table of versions.
 
     The rule decides whether a release is published as a pre-release, and that
     decides whether `releases/latest` resolves at all. It once treated every
     suffix as a pre-release, so the fork's own "-e1" release was invisible to
     anything asking for the latest build. A grep for the word "prerelease"
-    would not have noticed; running the block does.
+    would not have noticed; evaluating the arms does.
+
+    The arms are parsed out of the workflow and matched here instead of being
+    piped through `bash`: on windows-latest `bash` on PATH is the WSL launcher,
+    which exits 1 with "Windows Subsystem for Linux has no installed
+    distributions" before it reads the script. The first version of this test
+    did shell out and failed the Windows job for that reason alone, while the
+    rule under test was fine. Parsing still reads the shipped arms rather than a
+    copy of them, without depending on which bash a runner exposes.
     """
     marker = block(prepare, "# PRE-RELEASE-MARKER-BEGIN", "# PRE-RELEASE-MARKER-END")
     if not marker.strip():
@@ -51,13 +59,36 @@ def check_prerelease_rule(prepare):
               "wrap the rule in PRE-RELEASE-MARKER-BEGIN/END so this test can run it")
         return
 
-    # Strip the surrounding YAML indentation and the comment lines: the markers
-    # exist so the test runs the shipped rule, not a copy of it.
-    script = "\n".join(
-        line[10:] if line.startswith(" " * 10) else line.strip()
-        for line in marker.splitlines()
-        if not line.lstrip().startswith("#")
-    )
+    lines = marker.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    body = [line[10:] if line.startswith(" " * 10) else line.strip()
+            for line in lines if not line.lstrip().startswith("#")]
+    joined = "\n".join(body)
+
+    if "case " not in joined or "esac" not in joined:
+        check("the pre-release rule is a case statement", False,
+              "this test reads the case arms; another shape needs a new test")
+        return
+
+    # `*-rc*|*-alpha*|*-beta*) prerelease=true ;;` -> ([patterns], "true")
+    arms = []
+    for line in body:
+        stripped = line.strip()
+        if ")" not in stripped or "prerelease=" not in stripped:
+            continue
+        patterns, _, action = stripped.partition(")")
+        value = action.split(";;")[0].partition("prerelease=")[2].strip()
+        arms.append(([p.strip() for p in patterns.split("|")], value))
+
+    if not arms:
+        check("the pre-release rule has matchable arms", False,
+              "no `<pattern>) prerelease=<bool> ;;` arm was found")
+        return
+
+    def evaluate(version):
+        for patterns, value in arms:
+            if any(fnmatch.fnmatchcase(version, p) for p in patterns):
+                return value
+        return "<no arm matched>"
 
     cases = [
         # (version, expected pre-release, why it is in the table)
@@ -69,24 +100,16 @@ def check_prerelease_rule(prepare):
         ("0.10.10-beta2", "true", "a beta is a pre-release"),
     ]
     for version, expected, why in cases:
-        proc = subprocess.run(
-            ["bash", "-c", f'set -euo pipefail\nversion={version}\n{script}\nprintf %s "$prerelease"'],
-            capture_output=True, text=True,
-        )
-        got = proc.stdout.strip()
-        check(
-            f"pre-release rule: {version} -> {expected}",
-            proc.returncode == 0 and got == expected,
-            f"got {got!r} (exit {proc.returncode}) - {why}"
-            + (f"; stderr: {proc.stderr.strip()}" if proc.stderr.strip() else ""),
-        )
+        got = evaluate(version)
+        check(f"pre-release rule: {version} -> {expected}", got == expected,
+              f"got {got!r} - {why}")
 
 
 def main():
     if not WORKFLOW.exists():
         print(f"FAIL {WORKFLOW} is missing")
         return 1
-    text = WORKFLOW.read_text()
+    text = WORKFLOW.read_text(encoding="utf-8")
 
     on_block = block(text, "\non:", "\npermissions:")
     check("triggers on a v* tag", "tags:" in on_block and "v*" in on_block)
