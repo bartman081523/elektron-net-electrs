@@ -43,6 +43,11 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
 
+      # The release workflow is the only way a binary leaves this repository, so
+      # its contract is checked on every push.
+      - name: Release workflow contract
+        run: python3 -I contrib/test-release-workflow.py
+
       - name: Build
         run: cargo build ${{ matrix.build-args }} --all
 
