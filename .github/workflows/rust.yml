@@ -8,6 +8,7 @@ on:
       - main
       - master
       - integration
+      - 'ci/**' # isolated validation branches; no release workflow
   pull_request:
   schedule:
     - cron: "0 0 * * *" # once a day
