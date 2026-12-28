@@ -107,7 +107,7 @@ fn elektron_regtest_genesis_header() -> BlockHeader {
 
 /// Elektron Net *testnet4* genesis header. Elektrond's `-testnet4` chain is
 /// not Bitcoin's testnet4: it keeps Bitcoin testnet4's pow limits
-/// (bits 0x1d7fffff, same address prefixes / `tb` HRP) but has its own
+/// (bits 0x1d7fffff) but uses Elektron's `tbe` HRP and has its own
 /// genesis timestamp, nonce and coinbase merkle root, hence its own
 /// genesis hash. Read off a running node with
 /// `getblockheader <getblockhash 0>`; the assert below pins it.
