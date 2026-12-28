@@ -290,6 +290,24 @@ mod tests {
     }
 
     #[test]
+    fn test_elektron_testnet3_genesis() {
+        let tn3 = Chain::new(bitcoin::Network::Signet);
+        assert_eq!(tn3.height(), 0);
+        assert_eq!(
+            tn3.tip(),
+            "00000078233832d6ba39d7693ad96e9e6a8bc869a5f49cfaf4760f2c73c73e4f"
+                .parse()
+                .unwrap()
+        );
+        assert_ne!(tn3.tip(), Chain::new(bitcoin::Network::Bitcoin).tip());
+        assert_ne!(tn3.tip(), Chain::new(bitcoin::Network::Testnet).tip());
+        assert_ne!(
+            tn3.tip(),
+            bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Signet).block_hash()
+        );
+    }
+
+    #[test]
     fn test_updates() {
         let byte_headers = [
 hex!("0000002006226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f1d14d3c7ff12d6adf494ebbcfba69baa915a066358b68a2b8c37126f74de396b1d61cc60ffff7f2000000000"),
